@@ -90,13 +90,19 @@ Airflow triggers predefined validation runs (configuration files), downloads val
 
 # Data update DAGs
 - C3S (`dags/data_update/c3s_update.py`) uses the c3s_sm (>= 1.0) docker image
-  (`C3S_SM_DAG_IMAGE`). The `DAG_SETUP` keys are the CDRs to synchronise
-  (e.g. `v202505`, DAG ID `C3S-v202505-Processing`): c3s_sm downloads for each
-  date the latest available sub-version of the CDR (`v202505_1`, `v202505_2`,
-  ...), so new sub-versions need no DAG change. Don't use an exact sub-version
-  (e.g. `v202505_2`) as key, `c3s_sm download` would only download data of that
-  sub-version. Renaming a key creates a new DAG (the run history stays with the
-  old DAG ID; `catchup=False`, so nothing is re-processed).
+  (`C3S_SM_DAG_IMAGE`). Each `DAG_SETUP` entry sets the CDR to synchronise
+  (`cdr`, e.g. `v202605`) and the product (`combined`, `active`, `passive`,
+  `rzsm`);
+  the key is the DAG name (`C3S-<key>-Processing`, key `<cdr>-<product>`, e.g. `v202605-active`).
+  c3s_sm downloads for each date the latest available sub-version of the CDR
+  (`v202605_1`, `v202605_2`, ...), so new sub-versions need no DAG change.
+  Don't set `cdr` to an exact sub-version (e.g. `v202505_2`), `c3s_sm download`
+  would only download data of that sub-version. Renaming a key creates a new
+  DAG (the run history stays with the old DAG ID; `catchup=False`, so nothing
+  is re-processed). Data folders: `/qa4sm/data/C3S_combined/C3S_V<cdr>-ext/`,
+  `/qa4sm/data/C3S_active/C3S_A_V<cdr>-ext/`, `/qa4sm/data/C3S_passive/C3S_P_V<cdr>-ext/`,
+  `/qa4sm/data/C3S_rzsm/C3S_RZSM_V<cdr>-ext/`
+  (`images/`, `timeseries/`).
 - C3S time series contain the sub-version of each value. `c3s_sm update_ts`
   replaces values for which a newer image sub-version exists, so the C3S DAG
   also updates the time series when images were only replaced (no new dates),

@@ -40,23 +40,54 @@ logger = logging.getLogger(__name__)
 """
 All versions are added to the list. The dag itself can be 
 (de)activated in the GUI afterwards.
-The keys are the C3S SM CDR versions to synchronise: c3s_sm downloads for each
+`cdr` is the C3S SM CDR version to synchronise: c3s_sm downloads for each
 date the latest available sub-version of the CDR (e.g. v202505_1, v202505_2).
-The keys are also used in the DAG IDs (C3S-<cdr>-Processing). Renaming a key
+`product` is the C3S SM product (combined, active, passive or rzsm). All
+variables of the images are transferred to the time series (e.g. rzsm_1, rzsm_2,
+rzsm_3, rzsm_4 and rzsm_1m for RZSM).
+The keys are used in the DAG IDs (C3S-<key>-Processing). Renaming a key
 creates a new DAG in Airflow, the run history stays with the old DAG ID.
 """
 DAG_SETUP = {
-    'v202505': {
+    'v202505-combined': {
+        'cdr': "v202505",
+        'product': "combined",
         'img_path': "/qa4sm/data/C3S_combined/C3S_V202505-ext/images/",
         'ts_path': "/qa4sm/data/C3S_combined/C3S_V202505-ext/timeseries/",
         'ext_start_date': "2025-01-01",
         'qa4sm_dataset_id': "70",
     },
-    'v202605': {
+    'v202605-combined': {
+        'cdr': "v202605",
+        'product': "combined",
         'img_path': "/qa4sm/data/C3S_combined/C3S_V202605-ext/images/",
         'ts_path': "/qa4sm/data/C3S_combined/C3S_V202605-ext/timeseries/",
         'ext_start_date': "2026-01-01",
         'qa4sm_dataset_id': "81",
+    },
+    'v202605-active': {
+        'cdr': "v202605",
+        'product': "active",
+        'img_path': "/qa4sm/data/C3S_active/C3S_A_V202605-ext/images/",
+        'ts_path': "/qa4sm/data/C3S_active/C3S_A_V202605-ext/timeseries/",
+        'ext_start_date': "2026-01-01",
+        'qa4sm_dataset_id': "83",
+    },
+    'v202605-passive': {
+        'cdr': "v202605",
+        'product': "passive",
+        'img_path': "/qa4sm/data/C3S_passive/C3S_P_V202605-ext/images/",
+        'ts_path': "/qa4sm/data/C3S_passive/C3S_P_V202605-ext/timeseries/",
+        'ext_start_date': "2026-01-01",
+        'qa4sm_dataset_id': "82",
+    },
+    'v202605-rzsm': {
+        'cdr': "v202605",
+        'product': "rzsm",
+        'img_path': "/qa4sm/data/C3S_rzsm/C3S_RZSM_V202605-ext/images/",
+        'ts_path': "/qa4sm/data/C3S_rzsm/C3S_RZSM_V202605-ext/timeseries/",
+        'ext_start_date': "2026-01-01",
+        'qa4sm_dataset_id': "84",
     },
 }
 
@@ -158,7 +189,9 @@ def decide_c3s_ts_update(img_yml: str, ts_yml: str, ti=None) -> str:
     return continue_with
 
 
-for cdr, dag_settings in DAG_SETUP.items():
+for name, dag_settings in DAG_SETUP.items():
+    cdr = dag_settings['cdr']
+    product = dag_settings['product']
     img_path = dag_settings['img_path']
     ts_path = dag_settings['ts_path']
     ext_start_date = dag_settings['ext_start_date']
@@ -168,7 +201,7 @@ for cdr, dag_settings in DAG_SETUP.items():
     ts_yml_file = os.path.join(ts_path, 'overview.yml')
 
     with DAG(
-            f"C3S-{cdr}-Processing",
+            f"C3S-{name}-Processing",
             default_args={
                 "depends_on_past": False,
                 "email": ["support@qa4sm.eu"],
@@ -194,7 +227,7 @@ for cdr, dag_settings in DAG_SETUP.items():
         verify_dir_available = DockerOperator(
             task_id=_task_id,
             image=IMAGE,
-            container_name=f'task__c3s_sm__{_task_id}_{cdr}',
+            container_name=f'task__c3s_sm__{_task_id}_{name}',
             privileged=True,
             command=_command,
             mounts=[data_mount],
@@ -223,9 +256,9 @@ for cdr, dag_settings in DAG_SETUP.items():
         _task_id = f'update_images'
         _command = f"""bash -c 'if [ -n "$(find {img_path} -name "*.nc" -print -quit)" ]; then """ \
                    f"""c3s_sm update_img {img_path} --cds_token {os.environ['CDS_TOKEN']}; else """ \
-                   f"""c3s_sm download {img_path} -s {ext_start_date} -v {cdr} -p combined --freq daily --cds_token {os.environ['CDS_TOKEN']}; fi'"""
+                   f"""c3s_sm download {img_path} -s {ext_start_date} -v {cdr} -p {product} --freq daily --cds_token {os.environ['CDS_TOKEN']}; fi'"""
         _doc = f"""
-        Synchronise the local images with CDR {cdr} on the CDS. If there are
+        Synchronise the local images with CDR {cdr} ({product}) on the CDS. If there are
         local images, `c3s_sm update_img` downloads all new images after the
         last local image, and images that were replaced on the CDS by a newer
         sub-version of the CDR (e.g. v202505_2 replaces v202505). Replaced files
@@ -238,7 +271,7 @@ for cdr, dag_settings in DAG_SETUP.items():
         update_images = DockerOperator(
             task_id=_task_id,
             image=IMAGE,
-            container_name=f'task__c3s_sm__{_task_id}_{cdr}',
+            container_name=f'task__c3s_sm__{_task_id}_{name}',
             privileged=True,
             command=_command,
             mounts=[data_mount],
@@ -300,7 +333,7 @@ for cdr, dag_settings in DAG_SETUP.items():
         extend_ts = DockerOperator(
             task_id=_task_id,
             image=IMAGE,
-            container_name=f'task__c3s_sm__{_task_id}_{cdr}',
+            container_name=f'task__c3s_sm__{_task_id}_{name}',
             privileged=True,
             command=_command,
             mounts=[data_mount],
