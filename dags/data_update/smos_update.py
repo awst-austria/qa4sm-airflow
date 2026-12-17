@@ -12,6 +12,7 @@ from airflow.sdk import DAG
 from datetime import datetime, timedelta
 import yaml
 import os
+import glob
 import pandas as pd
 import logging
 
@@ -64,6 +65,10 @@ def get_timerange_from_yml(
     if (ts_yml is None) or (not os.path.isfile(ts_yml)):
         logging.info(f"No ts yml file: {ts_yml}")
         ts_to = None
+    elif not glob.glob(os.path.join(os.path.dirname(ts_yml), '*.nc')):
+        # e.g. time series were deleted to rebuild them, but not the yml
+        logging.info(f"No time series files next to {ts_yml}, ignoring it")
+        ts_to = None
     else:
         with open(ts_yml, 'r') as stream:
             ts_props = yaml.safe_load(stream)
@@ -88,7 +93,7 @@ def get_timerange_from_yml(
     return {
         'img_to': str(img_to.date() if img_to is not None else None),
         'ts_to': str(ts_to.date()) if ts_to is not None else None,
-        'ts_next': str(ts_next.date())
+        'ts_next': str(ts_next.date()) if ts_next is not None else None
     }
 
 
@@ -163,9 +168,14 @@ for version, dag_settings in DAG_SETUP.items():
         This will not replace any existing files locally. This finds the LATEST 
         local file and checks if any new data AFTER this date is available.
         """
-        _command = f"""bash -c '[ "$(ls -A {img_path})" ] && """ \
-                   f"""smos_l2 update_img {img_path} --username {os.environ['DISSEO_USERNAME']} --password {os.environ['DISSEO_PASSWORD']} || """ \
-                   f"""smos_l2 download {img_path} -s {ext_start_date} --username {os.environ['DISSEO_USERNAME']} --password {os.environ['DISSEO_PASSWORD']}'"""
+        # Credentials are passed via private_environment and expanded in the
+        # container, so they don't end up in the (logged) command.
+        # if/else (not a && b || c): a failed update must fail the task and
+        # not start a download of the whole record.
+        _cred = '--username "$DISSEO_USERNAME" --password "$DISSEO_PASSWORD"'
+        _command = f"""bash -c 'if [ -n "$(find {img_path} -name "*.nc" -print -quit)" ]; then """ \
+                   f"""smos_l2 update_img {img_path} {_cred}; else """ \
+                   f"""smos_l2 download {img_path} -s {ext_start_date} {_cred}; fi'"""
         logging.info(f"Running Container Command in {IMAGE}: {_command}")
         # https://airflow.apache.org/docs/apache-airflow-providers-docker/stable/_api/airflow/providers/docker/operators/docker/index.html
         update_images = DockerOperator(
@@ -174,6 +184,10 @@ for version, dag_settings in DAG_SETUP.items():
             container_name=f'task__smosl2__{version}__{_task_id}',
             privileged=True,
             command=_command,
+            private_environment={
+                'DISSEO_USERNAME': os.environ['DISSEO_USERNAME'],
+                'DISSEO_PASSWORD': os.environ['DISSEO_PASSWORD'],
+            },
             mounts=[data_mount],
             auto_remove="force",
             timeout=3600 * 2,
@@ -219,10 +233,15 @@ for version, dag_settings in DAG_SETUP.items():
         # Optional: Initial extension TS ---------------------------------------
         _task_id = "extend_ts"
         VARS = "Soil_Moisture,Science_Flags,Confidence_Flags,Chi_2_P,RFI_Prob,N_RFI_X,N_RFI_Y,M_AVA0"
-        _command = f"""bash -c 'if [ "$(ls -A {os.path.join(ts_path, '*.nc')})" ]; then smos_l2 update_ts {img_path} {ts_path}; else """ \
+        _command = f"""bash -c 'if [ -n "$(find {ts_path} -maxdepth 1 -name "*.nc" ! -name grid.nc -print -quit)" ]; then """ \
+                   f"""smos_l2 update_ts {img_path} {ts_path}; else """ \
+                   f"""rm -f {os.path.join(ts_path, 'overview.yml')} {os.path.join(ts_path, 'grid.nc')} && """ \
                    f"""smos_l2 reshuffle {img_path} {ts_path} -s {ext_start_date} -v {VARS} -m 4; fi'"""
         _doc = f"""
         Creates new time series, or appends new data in time series format.
+        If there are no time series files (cells) in {ts_path}, the time
+        series are (re)built from {ext_start_date} on (a left over
+        overview.yml / grid.nc is removed first).
         """
         logging.info(f"Running Container Command in {IMAGE}: {_command}")
         extend_ts = DockerOperator(

@@ -113,3 +113,17 @@ Airflow triggers predefined validation runs (configuration files), downloads val
 - The image task only falls back to `c3s_sm download` if there are no `.nc`
   files yet (`if/else`, not `a && b || c`, so a failed update is not hidden
   by a second download attempt).
+- SMOS L2 (`dags/data_update/smos_update.py`) needs smos >= 0.6
+  (`SMOS_DAG_IMAGE`): before, `update_ts` appended different variables than
+  `reshuffle` (no `Chi_2_P` / `Overpass`) and `update_img` skipped days that
+  failed to download without error. Since 0.6, `update_img` also downloads
+  gaps in the local record and fails if lftp fails; the image task uses
+  `if/else` (same as C3S) so a failure doesn't start a full download.
+  The DISSEO credentials are passed via `private_environment` and expanded in
+  the container: the DockerOperator command is logged (`log_command`), so
+  never put credentials into the command string.
+- SMOS L2 time series are (re)built with `reshuffle` from `ext_start_date` if
+  `timeseries/` has no cell files (`*.nc` other than `grid.nc`); a left over
+  `overview.yml` / `grid.nc` is removed and ignored for the time range. To
+  rebuild, delete the contents of `timeseries/`, not the folder itself
+  (`verify_dir_available` requires it).
