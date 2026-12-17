@@ -72,10 +72,13 @@ x-airflow-common:
     # (data intervals; runs are created at the END of each interval).
     AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS: 'true'
     AIRFLOW__SCHEDULER__CREATE_DELTA_DATA_INTERVALS: 'true'
-    # Keep reading the SMTP server settings from the [smtp] section
-    # (AIRFLOW__SMTP__* in qa4sm.env) for email_on_failure. The Airflow 3 default
-    # backend would instead require an `smtp_default` connection.
+    # Emails for email_on_failure: the SMTP server settings are read from the
+    # [smtp] section (AIRFLOW__SMTP__* in qa4sm.env). Since Airflow 3 the login
+    # is only taken from the `smtp_default` connection ([email] email_conn_id),
+    # AIRFLOW__SMTP__SMTP_USER/PASSWORD are not used any more. Without this
+    # connection, emails are sent without authentication (rejected by IONOS).
     AIRFLOW__EMAIL__EMAIL_BACKEND: airflow.providers.smtp.utils.emailer.send_email_smtp
+    AIRFLOW_CONN_SMTP_DEFAULT: '{"conn_type": "smtp", "login": "${AIRFLOW__SMTP__SMTP_USER:-}", "password": "${AIRFLOW__SMTP__SMTP_PASSWORD:-}"}'
     # yamllint disable rule:line-length
     # Use simple http server on scheduler for health checks
     # See https://airflow.apache.org/docs/apache-airflow/stable/administration-and-deployment/logging-monitoring/check-health.html#scheduler-health-check-server

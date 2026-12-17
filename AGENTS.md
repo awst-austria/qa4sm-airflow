@@ -27,6 +27,13 @@ Airflow triggers predefined validation runs (configuration files), downloads val
   line endings (a checkout can turn them into CRLF, which breaks bash);
   the `Dockerfile` uses CRLF. Preserve the existing line endings when editing.
 
+- Failure emails (`email_on_failure`, enabled with `EMAIL_ON_FAILURE=1`):
+  the SMTP server is read from `AIRFLOW__SMTP__*` in qa4sm.env, but since
+  Airflow 3 the login only comes from the `smtp_default` connection
+  (`SMTP_USER`/`SMTP_PASSWORD` are ignored, emails would be sent without
+  authentication). `compose.yaml` builds `AIRFLOW_CONN_SMTP_DEFAULT` from
+  `AIRFLOW__SMTP__SMTP_USER` and `..._PASSWORD`, so they are kept in one place.
+
 # Autoreport DAGs
 - Each report series has its own DAG (`dags/autoreport/<series>_report.py`)
   and folder with `report_config_templates/` (one QA4SM validation config per
@@ -80,3 +87,23 @@ Airflow triggers predefined validation runs (configuration files), downloads val
 - Development: never stage or trigger runs on qa4sm.eu (production) for
   testing. Test the DAG callables against copies of existing report folders
   (with staging/triggering disabled) or against a local QA4SM instance.
+
+# Data update DAGs
+- C3S (`dags/data_update/c3s_update.py`) uses the c3s_sm (>= 1.0) docker image
+  (`C3S_SM_DAG_IMAGE`). The `DAG_SETUP` keys are the CDRs to synchronise
+  (e.g. `v202505`, DAG ID `C3S-v202505-Processing`): c3s_sm downloads for each
+  date the latest available sub-version of the CDR (`v202505_1`, `v202505_2`,
+  ...), so new sub-versions need no DAG change. Don't use an exact sub-version
+  (e.g. `v202505_2`) as key, `c3s_sm download` would only download data of that
+  sub-version. Renaming a key creates a new DAG (the run history stays with the
+  old DAG ID; `catchup=False`, so nothing is re-processed).
+- C3S time series contain the sub-version of each value. `c3s_sm update_ts`
+  replaces values for which a newer image sub-version exists, so the C3S DAG
+  also updates the time series when images were only replaced (no new dates),
+  based on the `subversion_periods` in the image and time series
+  `overview.yml` (`decide_c3s_ts_update`). Time series created with
+  c3s_sm < 1.0 have no sub-version information; re-create them once with
+  `c3s_sm reshuffle` to enable this.
+- The image task only falls back to `c3s_sm download` if there are no `.nc`
+  files yet (`if/else`, not `a && b || c`, so a failed update is not hidden
+  by a second download attempt).

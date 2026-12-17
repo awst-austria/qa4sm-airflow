@@ -39,10 +39,14 @@ logger = logging.getLogger(__name__)
 
 """
 All versions are added to the list. The dag itself can be 
-(de)activated in the GUI afterwards
+(de)activated in the GUI afterwards.
+The keys are the C3S SM CDR versions to synchronise: c3s_sm downloads for each
+date the latest available sub-version of the CDR (e.g. v202505_1, v202505_2).
+The keys are also used in the DAG IDs (C3S-<cdr>-Processing). Renaming a key
+creates a new DAG in Airflow, the run history stays with the old DAG ID.
 """
 DAG_SETUP = {
-    'v202505_2': {
+    'v202505': {
         'img_path': "/qa4sm/data/C3S_combined/C3S_V202505-ext/images/",
         'ts_path': "/qa4sm/data/C3S_combined/C3S_V202505-ext/timeseries/",
         'ext_start_date': "2025-01-01",
@@ -100,7 +104,61 @@ def get_timeranges_from_yml(
             'ts_next': str(ts_next.date())}
 
 
-for version, dag_settings in DAG_SETUP.items():
+def _subversion_codes(periods: list) -> dict:
+    """
+    Expand the subversion periods from a c3s_sm overview.yml file
+    ([{'code': 200, 'from': '2026-09-01', 'to': '2026-10-31'}, ...]) into
+    {date: code} (daily, also for dekadal / monthly data, as the image and time
+    series periods are expanded in the same way).
+    """
+    codes = {}
+    for p in periods or []:
+        for d in pd.date_range(p['from'], p['to'], freq='D'):
+            codes[d] = int(p['code'])
+    return codes
+
+
+def newer_subversions_available(img_yml: str, ts_yml: str) -> bool:
+    """
+    True if images within the period of the time series were replaced by a
+    newer sub-version (e.g. v202505_2 replaces v202505), i.e. `c3s_sm update_ts`
+    would patch the time series. Time series created with c3s_sm < 1.0 contain
+    no sub-version information (cannot be patched, False).
+    """
+    if not (os.path.isfile(img_yml) and os.path.isfile(ts_yml)):
+        return False
+    with open(img_yml, 'r') as stream:
+        img_props = yaml.safe_load(stream)
+    with open(ts_yml, 'r') as stream:
+        ts_props = yaml.safe_load(stream)
+    if ts_props.get('subversion_periods') is None:
+        return False
+    ts_to = pd.to_datetime(ts_props['img2ts_kwargs']['enddate'])
+    img_codes = _subversion_codes(img_props.get('subversion_periods'))
+    ts_codes = _subversion_codes(ts_props.get('subversion_periods'))
+    newer = [d for d, c in img_codes.items()
+             if d <= ts_to and d in ts_codes and c > ts_codes[d]]
+    if len(newer) > 0:
+        logging.info(f"Newer image sub-versions for {len(newer)} days between "
+                     f"{min(newer).date()} and {max(newer).date()}")
+    return len(newer) > 0
+
+
+def decide_c3s_ts_update(img_yml: str, ts_yml: str, ti=None) -> str:
+    """
+    Update the time series if there are new images (see
+    misc.decide_ts_update_required) or if images were replaced by a newer
+    sub-version.
+    """
+    continue_with = decide_ts_update_required(ti=ti)
+    if continue_with != "extend_ts" and \
+            newer_subversions_available(img_yml, ts_yml):
+        continue_with = "extend_ts"
+    logging.info(f"Next task (C3S): {continue_with}")
+    return continue_with
+
+
+for cdr, dag_settings in DAG_SETUP.items():
     img_path = dag_settings['img_path']
     ts_path = dag_settings['ts_path']
     ext_start_date = dag_settings['ext_start_date']
@@ -110,7 +168,7 @@ for version, dag_settings in DAG_SETUP.items():
     ts_yml_file = os.path.join(ts_path, 'overview.yml')
 
     with DAG(
-            f"C3S-{version}-Processing",
+            f"C3S-{cdr}-Processing",
             default_args={
                 "depends_on_past": False,
                 "email": ["support@qa4sm.eu"],
@@ -136,7 +194,7 @@ for version, dag_settings in DAG_SETUP.items():
         verify_dir_available = DockerOperator(
             task_id=_task_id,
             image=IMAGE,
-            container_name=f'task__c3s_sm__{_task_id}_{version}',
+            container_name=f'task__c3s_sm__{_task_id}_{cdr}',
             privileged=True,
             command=_command,
             mounts=[data_mount],
@@ -163,22 +221,24 @@ for version, dag_settings in DAG_SETUP.items():
 
         # CDS Image Download----------------------------------------------------
         _task_id = f'update_images'
-        _command = f"""bash -c '[ "$(ls -A {img_path})" ] && """ \
-                   f"""c3s_sm update_img {img_path} --cds_token {os.environ['CDS_TOKEN']} || """ \
-                   f"""c3s_sm download {img_path} -s {ext_start_date} -v {version} -p combined --freq daily --cds_token {os.environ['CDS_TOKEN']}'"""
+        _command = f"""bash -c 'if [ -n "$(find {img_path} -name "*.nc" -print -quit)" ]; then """ \
+                   f"""c3s_sm update_img {img_path} --cds_token {os.environ['CDS_TOKEN']}; else """ \
+                   f"""c3s_sm download {img_path} -s {ext_start_date} -v {cdr} -p combined --freq daily --cds_token {os.environ['CDS_TOKEN']}; fi'"""
         _doc = f"""
-        This task will check if there is new data available online, and if 
-        there is any data that matches to the one found locally, download new 
-        files.
-        This will not replace any existing files locally. This finds the LATEST 
-        local file and checks if any new data AFTER this date is available.
+        Synchronise the local images with CDR {cdr} on the CDS. If there are
+        local images, `c3s_sm update_img` downloads all new images after the
+        last local image, and images that were replaced on the CDS by a newer
+        sub-version of the CDR (e.g. v202505_2 replaces v202505). Replaced files
+        are kept, the newest sub-version is used for the time series.
+        If there are no local images yet, all images from {ext_start_date} are
+        downloaded (for each date the latest sub-version of {cdr}).
         """
         logger.info(f"Running Container Command in {IMAGE}: {_command}")
         # https://airflow.apache.org/docs/apache-airflow-providers-docker/stable/_api/airflow/providers/docker/operators/docker/index.html
         update_images = DockerOperator(
             task_id=_task_id,
             image=IMAGE,
-            container_name=f'task__c3s_sm__{_task_id}_{version}',
+            container_name=f'task__c3s_sm__{_task_id}_{cdr}',
             privileged=True,
             command=_command,
             mounts=[data_mount],
@@ -211,11 +271,14 @@ for version, dag_settings in DAG_SETUP.items():
         # Update time series? --------------------------------------------------
         _task_id = "decide_ts_update"
         _doc = f"""
-        Compare image period and time series period and decide if update needed.
+        Compare image period and time series period and decide if update needed
+        (new images, or images replaced by a newer sub-version).
         """
         decide_ts_update = BranchPythonOperator(
             task_id=_task_id,
-            python_callable=decide_ts_update_required,
+            python_callable=decide_c3s_ts_update,
+            op_kwargs={'img_yml': img_yml_file,
+                       'ts_yml': ts_yml_file},
             on_execute_callback=log_command,
             doc=_doc,
         )
@@ -227,16 +290,17 @@ for version, dag_settings in DAG_SETUP.items():
                    f"""c3s_sm reshuffle {img_path} {ts_path} --land True --imgbuffer 100; fi'"""
         _doc = f"""
         Only runs when a update is required.
-        Get the current time range, the date of the first new image, 
-        the last available image date and APPEND new data to the existing time 
-        series. If a file is currently being used, repurpose will try until it 
-        can append to it.
+        Replace values in the time series for which a newer image sub-version
+        is available, and APPEND new images after the last time stamp in the
+        time series (`c3s_sm update_ts`). If there are no time series yet,
+        they are created (`c3s_sm reshuffle`). If a file is currently being
+        used, repurpose will try until it can append to it.
         """
         logger.info(f"Running Container Command in {IMAGE}: {_command}")
         extend_ts = DockerOperator(
             task_id=_task_id,
             image=IMAGE,
-            container_name=f'task__c3s_sm__{_task_id}_{version}',
+            container_name=f'task__c3s_sm__{_task_id}_{cdr}',
             privileged=True,
             command=_command,
             mounts=[data_mount],
