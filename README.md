@@ -60,7 +60,7 @@ and reports the new period (and fixtures) to the QA4SM API.
 
 | DAG | Dataset / version | Image variable |
 |---|---|---|
-| `C3S-<version>-Processing` | C3S SM v202505, v202312 | `C3S_SM_DAG_IMAGE` |
+| `C3S-<version>-Processing` | C3S SM v202505, v202605 | `C3S_SM_DAG_IMAGE` |
 | `ERA5-<version>-Processing` | ERA5 (latest, extended) | `ERA_DAG_IMAGE` |
 | `ERA5Land-<version>-Processing` | ERA5-Land (latest, extended) | `ERA_DAG_IMAGE` |
 | `ISMN-<version>-Processing` | ISMN 20260518 (extended) | `ISMN_DAG_IMAGE` |

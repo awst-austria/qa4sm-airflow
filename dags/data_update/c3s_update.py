@@ -52,11 +52,11 @@ DAG_SETUP = {
         'ext_start_date': "2025-01-01",
         'qa4sm_dataset_id': "70",
     },
-    'v202312': {
-        'img_path': "/qa4sm/data/C3S_combined/C3S_V202312-ext/images/",
-        'ts_path': "/qa4sm/data/C3S_combined/C3S_V202312-ext/timeseries/",
-        'ext_start_date': "2024-01-01",
-        'qa4sm_dataset_id': "58",
+    'v202605': {
+        'img_path': "/qa4sm/data/C3S_combined/C3S_V202605-ext/images/",
+        'ts_path': "/qa4sm/data/C3S_combined/C3S_V202605-ext/timeseries/",
+        'ext_start_date': "2026-01-01",
+        'qa4sm_dataset_id': "81",
     },
 }
 
